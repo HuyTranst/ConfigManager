@@ -1,0 +1,73 @@
+name: Build Unsigned IPA (TrollStore)
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-ipa:
+    name: Build ConfigManager.ipa
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: |
+          sudo xcode-select -s /Applications/Xcode.app/Contents/Developer || true
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode Project
+        run: xcodegen generate
+
+      - name: Build Unsigned .app
+        run: |
+          xcodebuild \
+            -project ConfigManager.xcodeproj \
+            -scheme ConfigManager \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            clean build
+
+      - name: Package Unsigned .ipa for TrollStore
+        run: |
+          APP_PATH="build/Build/Products/Release-iphoneos/ConfigManager.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "Error: ConfigManager.app not found!"
+            exit 1
+          fi
+          # Ad-hoc sign with entitlements so TrollStore preserves local network & multicast entitlements
+          codesign --force --sign - --entitlements ConfigManager/ConfigManager.entitlements "$APP_PATH" || true
+          mkdir -p Payload
+          cp -r "$APP_PATH" Payload/
+          zip -qry ConfigManager.ipa Payload
+          ls -lh ConfigManager.ipa
+
+      - name: Upload IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ConfigManager-TrollStore-IPA
+          path: ConfigManager.ipa
+
+      - name: Create or Update Latest Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: ConfigManager (TrollStore IPA)
+          body: |
+            Unsigned `.ipa` built automatically for TrollStore (không cần chữ ký, không cần tài khoản nhà phát triển).
+          files: ConfigManager.ipa
+          make_latest: true
