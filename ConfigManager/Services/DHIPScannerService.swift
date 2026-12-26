@@ -251,7 +251,7 @@ final class DHIPScannerService: ObservableObject {
             stopFlag.deallocate()
         }
 
-        let recvQueue = DispatchQueue(qos: .userInitiated)
+        let recvQueue = DispatchQueue(label: "com.huytranst.dhip.recv", qos: .userInitiated)
         recvQueue.async { [weak self] in
             var buffer = [UInt8](repeating: 0, count: 8192)
             while !stopFlag.pointee {

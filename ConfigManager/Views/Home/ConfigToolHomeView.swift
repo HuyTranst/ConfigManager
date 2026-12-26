@@ -75,8 +75,15 @@ struct ConfigToolHomeView: View {
                 }
             }
             .navigationBarHidden(true)
-            .navigationDestination(item: $selectedDeviceForDetail) { device in
-                DeviceDetailView(device: device)
+            .navigationDestination(
+                isPresented: Binding(
+                    get: { selectedDeviceForDetail != nil },
+                    set: { if !$0 { selectedDeviceForDetail = nil } }
+                )
+            ) {
+                if let device = selectedDeviceForDetail {
+                    DeviceDetailView(device: device)
+                }
             }
             .sheet(item: $activeSheet) { dest in
                 sheetView(for: dest, devices: store.devices)
