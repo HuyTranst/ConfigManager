@@ -464,4 +464,117 @@ final class DHIPScannerService: ObservableObject {
             }
         }
     }
+
+    // MARK: - Probe 1 IP cụ thể & Xác minh đổi IP
+
+    func upsertDiscoveredDevice(_ device: DiscoveredDevice) {
+        upsertDevice(device)
+    }
+
+    /// Gửi DHDiscover.search trực tiếp tới 1 IP và chờ phản hồi client.notifyDevInfo
+    func probeSingleIP(ip: String, timeoutMs: Int32 = 1200) async -> DiscoveredDevice? {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
+                guard sock >= 0 else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                defer { close(sock) }
+
+                var broadcast: Int32 = 1
+                setsockopt(sock, SOL_SOCKET, SO_BROADCAST, &broadcast, socklen_t(MemoryLayout<Int32>.size))
+
+                let flags = fcntl(sock, F_GETFL, 0)
+                _ = fcntl(sock, F_SETFL, flags | O_NONBLOCK)
+
+                let packet = self.buildDhipSearchPacket()
+                self.sendUDP(sock: sock, packet: packet, ip: ip, port: self.dhipPort)
+
+                let deadline = CFAbsoluteTimeGetCurrent() + Double(timeoutMs) / 1000.0
+                var buffer = [UInt8](repeating: 0, count: 8192)
+
+                while CFAbsoluteTimeGetCurrent() < deadline {
+                    var senderAddr = sockaddr_in()
+                    var addrLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+                    let received = withUnsafeMutablePointer(to: &senderAddr) {
+                        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                            recvfrom(sock, &buffer, buffer.count, 0, $0, &addrLen)
+                        }
+                    }
+                    if received > 32 {
+                        var hostBuf = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                        withUnsafePointer(to: &senderAddr) {
+                            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                                _ = getnameinfo($0, addrLen, &hostBuf, socklen_t(hostBuf.count), nil, 0, NI_NUMERICHOST)
+                            }
+                        }
+                        let senderIp = String(cString: hostBuf)
+                        let data = Data(bytes: buffer, count: received)
+                        if let dev = self.parseDevice(data: data, senderIp: senderIp) {
+                            if dev.ip == ip || senderIp == ip {
+                                continuation.resume(returning: dev)
+                                return
+                            }
+                        }
+                    } else {
+                        usleep(20_000)
+                    }
+                }
+                continuation.resume(returning: nil)
+            }
+        }
+    }
+
+    /// Kiểm tra thiết bị đã thực sự đổi sang IP mới chưa
+    func verifyDeviceIPChange(device: DiscoveredDevice, expectedIP: String, dhcp: Bool) async -> Bool {
+        if !dhcp {
+            if let probed = await probeSingleIP(ip: expectedIP, timeoutMs: 1500) {
+                if device.mac.isEmpty || probed.mac.caseInsensitiveCompare(device.mac) == .orderedSame || probed.serialNo == device.serialNo {
+                    upsertDevice(probed)
+                    return true
+                }
+            }
+            // Fallback kiểm tra cổng HTTP hoặc TCP NetSDK trên IP mới
+            let httpReachable = await NetworkToolsService.shared.tcpPing(host: expectedIP, port: UInt16(device.httpPort), timeoutSec: 1.5) != nil
+            if httpReachable { return true }
+            let tcpReachable = await NetworkToolsService.shared.tcpPing(host: expectedIP, port: UInt16(device.tcpPort), timeoutSec: 1.5) != nil
+            return tcpReachable
+        } else {
+            // Với DHCP: broadcast search và kiểm tra theo MAC/SN xem DhcpEnable đã bật chưa
+            let sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
+            guard sock >= 0 else { return false }
+            defer { close(sock) }
+            var broadcast: Int32 = 1
+            setsockopt(sock, SOL_SOCKET, SO_BROADCAST, &broadcast, socklen_t(MemoryLayout<Int32>.size))
+            let flags = fcntl(sock, F_GETFL, 0)
+            _ = fcntl(sock, F_SETFL, flags | O_NONBLOCK)
+            let packet = buildDhipSearchPacket(mac: device.mac)
+            sendUDP(sock: sock, packet: packet, ip: "255.255.255.255", port: dhipPort)
+
+            let deadline = CFAbsoluteTimeGetCurrent() + 1.8
+            var buffer = [UInt8](repeating: 0, count: 8192)
+            while CFAbsoluteTimeGetCurrent() < deadline {
+                var senderAddr = sockaddr_in()
+                var addrLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+                let received = withUnsafeMutablePointer(to: &senderAddr) {
+                    $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                        recvfrom(sock, &buffer, buffer.count, 0, $0, &addrLen)
+                    }
+                }
+                if received > 32 {
+                    let data = Data(bytes: buffer, count: received)
+                    if let dev = parseDevice(data: data, senderIp: expectedIP),
+                       (dev.mac.caseInsensitiveCompare(device.mac) == .orderedSame || dev.serialNo == device.serialNo),
+                       dev.dhcpEnabled {
+                        upsertDevice(dev)
+                        return true
+                    }
+                } else {
+                    usleep(20_000)
+                }
+            }
+            return false
+        }
+    }
 }

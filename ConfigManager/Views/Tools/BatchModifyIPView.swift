@@ -115,22 +115,24 @@ struct BatchModifyIPView: View {
 
             let effectivePass = !password.isEmpty ? password : (!dev.password.isEmpty ? dev.password : (store.presetPasswords.first?.password ?? "admin"))
 
-            // 1. Thử qua DHIP UDP 37810 trước (hoạt động cả khi khác subnet)
-            var ok = await DHIPScannerService.shared.modifyIPViaDHIP(
-                device: dev,
-                newIP: assignedIP,
-                subnetMask: subnetMask,
-                gateway: gateway,
-                dhcp: useDHCP,
-                username: username,
-                password: effectivePass
-            )
+            var verified = false
+            for attempt in 1...5 {
+                results[idx].message = "Đang đổi & kiểm tra IP (lần \(attempt)/5)..."
 
-            // 2. Fallback qua HTTP RPC2
-            if !ok {
-                do {
-                    let (sid, _, _) = try await store.resolveSession(for: dev, overrideUsername: username, overridePassword: effectivePass)
-                    try await DahuaRPC2Service.shared.setNetworkConfig(
+                // 1. Gửi qua DHIP UDP 37810 (hoạt động cả khi khác subnet)
+                _ = await DHIPScannerService.shared.modifyIPViaDHIP(
+                    device: dev,
+                    newIP: assignedIP,
+                    subnetMask: subnetMask,
+                    gateway: gateway,
+                    dhcp: useDHCP,
+                    username: username,
+                    password: effectivePass
+                )
+
+                // 2. Gửi bổ sung qua HTTP RPC2
+                if let (sid, _, _) = try? await store.resolveSession(for: dev, overrideUsername: username, overridePassword: effectivePass) {
+                    try? await DahuaRPC2Service.shared.setNetworkConfig(
                         ip: dev.ip,
                         port: dev.httpPort,
                         sessionId: sid,
@@ -139,14 +141,26 @@ struct BatchModifyIPView: View {
                         gateway: gateway,
                         dhcp: useDHCP
                     )
-                    ok = true
-                } catch {
-                    ok = false
+                }
+
+                // Chờ thiết bị áp dụng cấu hình mạng
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+
+                // 3. Kiểm tra lại xem IP đã thực sự đổi chưa
+                if await DHIPScannerService.shared.verifyDeviceIPChange(device: dev, expectedIP: assignedIP, dhcp: useDHCP) {
+                    verified = true
+                    results[idx].status = .success
+                    results[idx].message = useDHCP
+                        ? "Đã bật DHCP (xác nhận lần \(attempt))"
+                        : "Đã đổi sang \(assignedIP) (xác nhận lần \(attempt))"
+                    break
                 }
             }
 
-            results[idx].status = ok ? .success : .failed
-            results[idx].message = ok ? (useDHCP ? "Đã bật DHCP" : "Đã đổi sang \(assignedIP)") : "Thất bại (kiểm tra mật khẩu hoặc kết nối)"
+            if !verified {
+                results[idx].status = .failed
+                results[idx].message = "Đã thử 5 lần nhưng chưa xác nhận được IP mới"
+            }
         }
         isProcessing = false
     }

@@ -164,7 +164,7 @@ final class DahuaRPC2Service {
         )
     }
 
-    func setNTPConfig(ip: String, port: Int = 80, sessionId: String, enabled: Bool, server: String, ntpPort: Int = 123, timeZoneIndex: Int = 17) async throws {
+    func setNTPConfig(ip: String, port: Int = 80, sessionId: String, enabled: Bool, server: String, ntpPort: Int = 123, timeZoneIndex: Int = 12) async throws {
         let table: [String: Any] = [
             "Enable": enabled,
             "Address": server,
@@ -318,6 +318,34 @@ final class DahuaRPC2Service {
             return nil
         }
         return nil
+    }
+
+    /// Lấy thông tin tên, model, serial, firmware qua RPC2 (bổ sung khi cần)
+    func fetchBasicDeviceDetails(ip: String, port: Int = 80, sessionId: String) async -> (deviceType: String?, serialNo: String?, version: String?, machineName: String?) {
+        var deviceType: String?
+        var serialNo: String?
+        var version: String?
+        var machineName: String?
+
+        if let resp = try? await callRPC(ip: ip, port: port, sessionId: sessionId, method: "magicBox.getDeviceType"),
+           let params = resp["params"] as? [String: Any] {
+            deviceType = params["type"] as? String
+        }
+        if let resp = try? await callRPC(ip: ip, port: port, sessionId: sessionId, method: "magicBox.getSerialNo"),
+           let params = resp["params"] as? [String: Any] {
+            serialNo = params["sn"] as? String
+        }
+        if let resp = try? await callRPC(ip: ip, port: port, sessionId: sessionId, method: "magicBox.getSoftwareVersion"),
+           let params = resp["params"] as? [String: Any],
+           let ver = params["version"] as? [String: Any] {
+            version = ver["Version"] as? String
+        }
+        if let resp = try? await callRPC(ip: ip, port: port, sessionId: sessionId, method: "configManager.getConfig", params: ["name": "General"]),
+           let params = resp["params"] as? [String: Any],
+           let table = params["table"] as? [String: Any] {
+            machineName = table["MachineName"] as? String
+        }
+        return (deviceType, serialNo, version, machineName)
     }
 
     // MARK: - Helpers
